@@ -6,7 +6,7 @@
 body{margin:0;padding:10px;font:12px/1.55 ui-monospace,Menlo,monospace;background:#0b0d10;color:#d6dae0}
 .big{font-size:17px;font-weight:700;margin-bottom:8px}
 .ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}.dim{color:#6b7280}.hl{color:#93c5fd}
-.box{background:#14181d;border:1px solid #232a32;border-radius:8px;padding:9px;margin-bottom:8px;white-space:pre-wrap;word-break:break-all;font-size:11px}
+.box{background:#14181d;border:1px solid #232a32;border-radius:8px;padding:9px;margin-bottom:8px;white-space:pre-wrap;word-break:break-all;font-size:13px}
 button{width:100%;padding:14px;font-size:15px;border-radius:8px;border:1px solid #2a3440;background:#1b2430;color:#e6e9ee;margin-bottom:8px}
 </style></head>
 <body>
@@ -293,7 +293,9 @@ async function run(){
   head.textContent='完成';
 }
 
-document.getElementById('go').addEventListener('click', function(){ run(); });
+document.getElementById('go').addEventListener('click', function(){ L.length=0; run(); });
+/* 打开即自动跑一次 */
+setTimeout(function(){ try{ run(); }catch(e){} }, 600);
 })();
 </script>
 </body>
