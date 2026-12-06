@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>auto 17.5.1</title>
+<style>
+body{margin:0;padding:10px;font:12px/1.55 ui-monospace,Menlo,monospace;background:#0b0d10;color:#d6dae0}
+.big{font-size:17px;font-weight:700;margin-bottom:8px}
+.ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}.dim{color:#6b7280}.hl{color:#93c5fd}
+.box{background:#14181d;border:1px solid #232a32;border-radius:8px;padding:9px;margin-bottom:8px;white-space:pre-wrap;word-break:break-all;font-size:12px}
+#log{max-height:70vh;overflow-y:auto;font-size:11px}
+iframe{width:1px;height:1px;opacity:0.01;position:absolute;left:-10px;top:-10px;border:0}
+</style></head>
+<body>
+<div class="box"><div class="big" id="head">启动…</div><div class="dim" id="env"></div></div>
+<div class="box" id="log"></div>
+<script>
+(function(){
+'use strict';
+var head=document.getElementById('head'), env=document.getElementById('env'), logEl=document.getElementById('log');
+var lines=[];
+function say(s){
+  lines.push(s); if(lines.length>90) lines.shift();
+  logEl.innerHTML='';
+  lines.forEach(function(x){
+    var d=document.createElement('div');
+    d.className = /HIT|\*\*\*|OK |ok/.test(x) ? 'ok'
+                : /FAIL|fail|timeout|threw/.test(x) ? 'err'
+                : /AUTO|scan window|==/.test(x) ? 'hl' : 'dim';
+    d.textContent=x; logEl.appendChild(d);
+  });
+  logEl.scrollTop=logEl.scrollHeight;
+}
+function rep(k,v){try{var x=new XMLHttpRequest();
+  x.open('GET','/log.html?id='+encodeURIComponent(k)+'&text='+encodeURIComponent(String(v).slice(0,900)),true);
+  x.send(null);}catch(e){}}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+
+var UA=navigator.userAgent;
+env.textContent='auto supervisor · '+UA.slice(0,70);
+rep('A-env','UA='+UA.slice(0,80));
+
+var iframe=null, ready=false, finished=false, gen=0;
+
+function newWorker(){
+  if(iframe){ try{ iframe.parentNode.removeChild(iframe); }catch(e){} }
+  iframe=null; ready=false;
+  gen++;
+  var f=document.createElement('iframe');
+  f.src='/autoworker.html?g='+gen+'&t='+Date.now();
+  document.body.appendChild(f);
+  iframe=f;
+  say('worker #'+gen+' spawned');
+  rep('A-spawn','gen='+gen);
+}
+
+window.addEventListener('message', function(ev){
+  var d=ev.data||{};
+  if(d.kind==='loaded'){
+    ready=true;
+    say('worker ready, sending go');
+    try{ iframe.contentWindow.postMessage({kind:'go'},'*'); }catch(e){ say('post go failed'); }
+    rep('A-go','gen='+gen);
+  }
+  else if(d.kind==='log'){
+    say(d.text);
+    rep('A-L', d.text);
+  }
+  else if(d.kind==='progress'){ rep('A-progress', d.step+' slide='+d.slide); }
+  else if(d.kind==='fail'){
+    say('WORKER FAIL: '+d.reason+' -> respawn');
+    rep('A-fail', d.reason);
+    setTimeout(newWorker, 1500);
+  }
+  else if(d.kind==='done'){
+    finished=true;
+    say('WORKER DONE hits='+d.hits);
+    rep('A-done','hits='+d.hits);
+    head.textContent='完成（hits='+d.hits+'）';
+    if(d.hits===0){ say('hits=0，换个窗口重试', 'warn'); }
+  }
+});
+
+async function main(){
+  newWorker();
+  var t=0;
+  for(;;){
+    await sleep(3000); t+=3;
+    if(finished){ await sleep(60000); finished=false; say('restart cycle'); newWorker(); t=0; continue; }
+    /* 90 秒没有 loaded -> 重建 */
+    if(!ready && t%30===0 && t>0){ say('no ready after '+t+'s, respawn'); newWorker(); }
+    /* 300 秒整体无进展 -> 重建 */
+    if(t>300){ say('cycle timeout 300s, respawn'); newWorker(); t=0; }
+  }
+}
+main();
+})();
+</script>
+</body>
+</html>
