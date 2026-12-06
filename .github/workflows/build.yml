@@ -26,6 +26,7 @@ jobs:
             -target MemProbe \
             -configuration Release \
             -sdk iphoneos \
+            CONFIGURATION_BUILD_DIR="$PWD/out" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -34,13 +35,14 @@ jobs:
       - name: Package IPA
         run: |
           set -e
-          APP_PATH=$(find "$HOME/Library/Developer/Xcode/DerivedData" -name "MemProbe.app" -maxdepth 6 -type d | head -1)
-          if [ -z "$APP_PATH" ]; then
-            echo "MemProbe.app not found; searching build dir"
-            find . -name "*.app" -maxdepth 6 -type d
-            exit 1
+          APP_PATH="out/MemProbe.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "looking for MemProbe.app ..."
+            APP_PATH=$(find . -name "MemProbe.app" -type d | head -1)
           fi
           echo "app: $APP_PATH"
+          test -d "$APP_PATH"
+          rm -rf Payload MemProbe.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
           zip -r MemProbe.ipa Payload
