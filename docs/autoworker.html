@@ -375,16 +375,15 @@ async function autoRun(){
 
   /* 扫描窗口：先探已知有数据的 0x1044 段，再扩到几个常见段 */
   var windows = [
-    {start: 0x104400000n, bytes: 0x20000},
-    {start: 0x104600000n, bytes: 0x20000},
-    {start: 0x104800000n, bytes: 0x20000},
-    {start: 0x104a00000n, bytes: 0x20000},
-    {start: 0x104c00000n, bytes: 0x20000},
-    {start: 0x104e00000n, bytes: 0x20000},
-    {start: 0x105000000n, bytes: 0x20000},
-    {start: 0x106000000n, bytes: 0x20000},
-    {start: 0x108000000n, bytes: 0x20000},
-    {start: 0x110000000n, bytes: 0x20000}
+    /* dyld 的 heap 通常在 0x104x 附近；APIs 是 dyld 初始化时 new 出来的 */
+    {start: 0x104400000n, bytes: 0x100000},
+    {start: 0x104560000n, bytes: 0x100000},
+    {start: 0x105000000n, bytes: 0x100000},
+    {start: 0x106000000n, bytes: 0x100000},
+    {start: 0x108000000n, bytes: 0x100000},
+    {start: 0x10c000000n, bytes: 0x100000},
+    {start: 0x110000000n, bytes: 0x100000},
+    {start: 0x120000000n, bytes: 0x100000}
   ];
 
   var hits=[];
