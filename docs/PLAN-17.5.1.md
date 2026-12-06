@@ -98,6 +98,24 @@ thread_suspend                0x1d1329d08   libsystem_kernel
 thread_terminate              0x1d1356914   libsystem_kernel
 JSC vm 结构：vm+0xc0 = heap, heap+0x241 = isSafeToCollect
 gAPIs 静态                    0x1e8f69f08   __DATA_DIRTY.__dyld4（**读不到真值**）
+dyld4::signPointer            0x1ab8ef810   dyld __TEXT（签名 oracle 本体）
+WTF::RunLoop::runLoopHolder   0x19e3fb304   JavaScriptCore
+kCFEmptyString                0x1efb0d278
+WebProcess::singleton()       0x19d42871c   WebKit
+WebProcess_singleton 全局     0x1e91467b0   （once flag 在 +0x7b8）
+```
+
+**`WebProcess_singleton` 的取证**：`WebProcess::singleton()` 反汇编
+
+```asm
+adrp  x8, #0x1e9146000
+ldrb  w9, [x8, #0x7b8]      ; once flag
+cmp   w9, #1
+b.ne  ...
+ldr   x0, [x8, #0x7b0]      ; ★ 0x1e91467b0 = WebProcess* 实例
+...
+str   x0, [x8, #0x7b0]      ; 首次调用时写入
+strb  w8, [x19, #0x7b8]     ; flag = 1
 ```
 
 ---
