@@ -1,5 +1,6 @@
 ﻿import Foundation
 import Darwin
+import MachO
 
 /// Self-memory probe: dump offsets needed by the WebContent-side chain.
 /// Reads its own process memory only (mach_task_self), no special entitlements.
