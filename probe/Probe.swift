@@ -1,4 +1,5 @@
-import Foundation
+﻿import Foundation
+import Darwin
 
 /// Self-memory probe: dump offsets needed by the WebContent-side chain.
 /// Reads its own process memory only (mach_task_self), no special entitlements.
