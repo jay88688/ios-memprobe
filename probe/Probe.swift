@@ -219,11 +219,64 @@ enum Probe {
         for h in found {
             line(String(format: "  vptr @ 0x%llx  (object base 0x%llx)  %@",
                         h.address, h.address &- 0, h.region))
-            // dump first 0x100 bytes of the candidate object
-            if let obj = readBytes(h.address, 0x20) {
+            if let obj = readBytes(h.address, 0x100) {
                 let hex = obj.map { String(format: "%02x", $0) }.joined()
                 line("    head: " + hex)
             }
+        }
+
+        // ---------- 扩展：跟随 gAPIs 直接 dump APIs 对象 ----------
+        line("")
+        line("== APIs object detail ==")
+        if let slotRaw = readBytes(rtGapisSlot, 8) {
+            let apisAddr = slotRaw.withUnsafeBytes { $0.load(as: UInt64.self) }
+            line(String(format: "APIs = 0x%llx", apisAddr))
+
+            if let obj = readBytes(apisAddr, 0x100) {
+                for off in stride(from: 0, to: 0x100, by: 8) {
+                    let v = obj.withUnsafeBytes { $0.load(fromByteOffset: off, as: UInt64.self) }
+                    line(String(format: "  +0x%02x = 0x%llx", off, v))
+                }
+            } else {
+                line("  object read failed")
+            }
+
+            for (name, off) in [("lock", UInt64(0x70)), ("buffer", UInt64(0xb8)), ("size", UInt64(0xc0))] {
+                if let b = readBytes(apisAddr &+ off, 8) {
+                    let v = b.withUnsafeBytes { $0.load(as: UInt64.self) }
+                    line(String(format: "  %@ (+0x%02x) = 0x%llx", name, off, v))
+                } else {
+                    line(String(format: "  %@ (+0x%02x) = READ FAILED", name, off))
+                }
+            }
+
+            var a2 = vm_address_t(apisAddr)
+            var rs2: vm_size_t = 0
+            var info2 = vm_region_basic_info_64()
+            var cnt2 = mach_msg_type_number_t(MemoryLayout<vm_region_basic_info_64>.size / MemoryLayout<integer_t>.size)
+            var objn2: mach_port_t = 0
+            let kr2 = withUnsafeMutablePointer(to: &info2) { p -> kern_return_t in
+                p.withMemoryRebound(to: integer_t.self, capacity: Int(cnt2)) { ip in
+                    vm_region_64(mach_task_self_, &a2, &rs2, VM_REGION_BASIC_INFO_64, ip, &cnt2, &objn2)
+                }
+            }
+            if kr2 == KERN_SUCCESS {
+                line(String(format: "  region: base=0x%llx size=0x%llx prot=%u",
+                            UInt64(a2), UInt64(rs2), info2.protection))
+            }
+        } else {
+            line("  gAPIs slot read failed")
+        }
+
+        line("")
+        line("== vtable fn0 ==")
+        if let vt = readBytes(rtVtableFn, 0x40) {
+            for off in stride(from: 0, to: 0x40, by: 8) {
+                let v = vt.withUnsafeBytes { $0.load(fromByteOffset: off, as: UInt64.self) }
+                line(String(format: "  [0x%02x] 0x%llx  noPAC=0x%llx", off, v, v & 0x7fffffffff))
+            }
+        } else {
+            line("  vtable read failed")
         }
 
         line("")
