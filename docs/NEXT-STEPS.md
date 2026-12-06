@@ -120,19 +120,66 @@ pacia gadget（pacia x16,x17;
 
 **WebContent 不是这样。** 这里没有现成的 `dlopen` 调用点在等我们。可能的触发方式：
 
-| 触发器 | 可行性 | 说明 |
+### 4.1 已确认 WebKit 会 dlopen（静态分析证据）
+
+WebKit 的符号表里 `_dlopen`、`_dlopen_preflight`、`_dlsym` 都是 **undefined external**
+（来自 libSystem），说明代码里确实有调用点：
+
+```
+(undefined) external  _dlopen           (from libSystem.B.dylib)
+(undefined) external  _dlopen_preflight (from libSystem.B.dylib)
+(undefined) external  _dlsym           (from libSystem.B.dylib)
+```
+
+WebKit 字符串里有一批**软链接库路径**（`/System/Library/...framework/...`），
+这些就是 `dlopen` 的目标：
+
+```
+CoreSVG.framework/CoreSVG
+PDFKit.framework/PDFKit
+ARKit.framework/ARKit
+PhotosUI.framework/PhotosUI
+NearField.framework/NearField
+AuthenticationServices.framework/AuthenticationServices
+AppleMediaServices.framework/AppleMediaServices
+/WebProcessShim.dylib
+libWebKitSwift.dylib
+/usr/lib/libAccessibility.dylib
+/usr/lib/libnetwork.dylib
+```
+
+### 4.2 CoreSVG 的调用链（最具体的候选）
+
+```
+WebKit:   ____ZL14CoreSVGLibraryv_block_invoke        0x19e0477fc
+          （CoreSVGLibrary() 的 block invoke，说明 WebKit 内有软链接包装）
+
+WebCore:  PAL::softLinkOTSVGOTSVGTableCreateFromData  0x1ea4d73a0
+          PAL::softLinkOTSVGOTSVGTableGetDocumentIndexForGlyph 0x1ea4d73a8
+          PAL::softLinkOTSVGOTSVGTableRelease         0x1ea4d73b0
+          （三个函数指针变量，在 __AUTH.__data，首次使用时由 dlopen 填充）
+
+未定义:   _OTSVGTableCreateFromData / _OTSVGTableRelease
+          _OTSVGGlyphRecording* / _OTSVGDocument*
+          （CoreSVG 导出的符号）
+```
+
+**重要区别**：`<svg>` 标签走的是 WebCore 自己的 SVG 渲染器，**不会** dlopen CoreSVG。
+真正触发加载的是 **OT-SVG**（OpenType 的 `SVG ` 表，用于彩色字体），
+需要 `@font-face` 加载一个带 SVG 表的字体，然后渲染该字体覆盖的字符。
+
+### 4.3 触发器候选与代价
+
+| 触发器 | 是否 dlopen | 代价 |
 |---|---|---|
-| `RTCPeerConnection` | 中 | WebRTC 库是延迟加载的，构造 PeerConnection 可能触发 `dlopen` |
-| `new Worker()` | 中 | 创建 Worker 时可能加载额外库 |
-| `WebAssembly.compile` | 低 | Wasm 引擎通常在 JSC 里，不额外 dlopen |
-| `NFC`/`Bluetooth` API | 低 | 需要权限 |
-| `navigator.share` | 低 | 可能触发 App 扩展加载 |
+| OT-SVG 字体（`@font-face` + SVG 表字体） | ✅ 确定（`softLinkOTSVG*`） | 需要一个带 SVG 表的字体文件 |
+| `PDFKit` | ✅ 确定（软链接） | 需要 PDF 渲染路径 |
+| `libWebKitSwift.dylib` | 可能 | 需要 Swift 侧功能 |
+| `RTCPeerConnection` | 未验证 | 需要 WebRTC |
+| `new Worker()` | 未验证 | 通常不额外 dlopen |
 
-**这条路需要在真机上实测**：先拿 `APIs` 地址，再试这几个触发器，
-在每个触发器执行期间用 `read64` 扫自己进程的线程栈，找 `dlopen_from_lambda_ret`。
-
-**如果都触发不了 `dlopen`**，那 interpose 这条路在 WebContent 里就不通，
-需要换思路（比如劫持 `RuntimeState` 里其他会被高频访问的函数指针）。
+**下一步**：先拿 `APIs` 地址（MemProbe），再在真机上试 OT-SVG 触发器，
+用 `read64` 扫线程栈找 `dlopen_from_lambda_ret`（`0x1bc70da04` / `0x1bc70da3c`）。
 
 ---
 
