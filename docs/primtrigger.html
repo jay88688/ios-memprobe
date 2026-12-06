@@ -58,7 +58,7 @@ function buildProgram(g){
 
 /* 一组参数：nVerts 个顶点，index buffer 里在第 b 个位置插 restart marker，
    total count = count，要求 count % 3 == b % 3 */
-function attempt(g, nVerts, b, count, tag){
+function attempt(g, nVerts, b, count, tag, mode, modeName){
   var prog=buildProgram(g);
   if(!prog) return;
   g.useProgram(prog);
@@ -87,15 +87,15 @@ function attempt(g, nVerts, b, count, tag){
   while(g.getError()!==0){}
   g.enable(PRIM_RESTART);
   var e1=g.getError();
-  g.drawElements(g.TRIANGLES, count, g.UNSIGNED_INT, 0);
+  g.drawElements(mode, count, g.UNSIGNED_INT, 0);
   g.finish();
   var e2=g.getError();
-  say(tag+' nVerts='+nVerts+' b='+b+' count='+count+
+  say(tag+' '+modeName+' nVerts='+nVerts+' b='+b+' count='+count+
       ' (count%3='+(count%3)+', b%3='+(b%3)+')'+
       ' enableErr='+(e1===0?'0':('0x'+e1.toString(16)))+
       ' drawErr='+(e2===0?'0':('0x'+e2.toString(16))),
       (e1===0?'ok':'warn'));
-  rep('T-'+tag,'nVerts='+nVerts+' b='+b+' count='+count+' e1=0x'+e1.toString(16)+' e2=0x'+e2.toString(16));
+  rep('T-'+tag,modeName+' nVerts='+nVerts+' b='+b+' count='+count+' e1=0x'+e1.toString(16)+' e2=0x'+e2.toString(16));
 }
 
 async function run(){
@@ -121,28 +121,66 @@ async function run(){
 
   /* 扫一批 (b, count) 组合：count % 3 == b % 3 才满足 issue 里的条件 */
   var combos=[];
-  for(var b=0;b<3;b++){
-    for(var base=0;base<8;base++){
-      var count = base*3 + b;   /* 保证 count%3 == b%3 */
-      if(count<3) continue;
-      combos.push([b,count]);
+  /* b = marker 之前的普通索引数。marker 越靠后，restart 造成的偏移越大，OOB 越大。
+     先覆盖小 b（保守），再覆盖大 b（放大 OOB）。 */
+
+  /* TRIANGLES: perPrim=3，需要 count % 3 == b % 3 */
+  var triB=[0,1,2,6,12,24,48,96];
+  for(var ti=0;ti<triB.length;ti++){
+    var b=triB[ti];
+    for(var base=1;base<=8;base++){
+      var count = base*3 + (b%3);
+      if(count<=b) continue;
+      combos.push([b,count,g.TRIANGLES,'TRI']);
     }
   }
-  say('testing '+combos.length+' (b,count) combos ...');
+
+  /* TRIANGLE_STRIP: perPrim=1，条件恒成立 */
+  var stripB=[0,1,2,3,8,16,32,64];
+  for(var si=0;si<stripB.length;si++){
+    var b2=stripB[si];
+    for(var c2=3;c2<=32;c2+=3){
+      if(c2<=b2) continue;
+      combos.push([b2,c2,g.TRIANGLE_STRIP,'STRIP']);
+    }
+  }
+
+  /* TRIANGLE_FAN: perPrim=1 */
+  var fanB=[0,2,4,8,16];
+  for(var fi=0;fi<fanB.length;fi++){
+    var b3=fanB[fi];
+    for(var c3=4;c3<=24;c3+=4){
+      if(c3<=b3) continue;
+      combos.push([b3,c3,g.TRIANGLE_FAN,'FAN']);
+    }
+  }
+
+  /* LINES: perPrim=2 */
+  var lineB=[0,1,2,6,12,24];
+  for(var li=0;li<lineB.length;li++){
+    var b4=lineB[li];
+    for(var c4=2;c4<=24;c4+=2){
+      if(c4<=b4) continue;
+      combos.push([b4,c4,g.LINES,'LINES']);
+    }
+  }
+
+  say('testing '+combos.length+' combos across TRI/STRIP/FAN/LINES ...');
 
   var i=0;
   for(; i<combos.length; i++){
-    var b=combos[i][0], count=combos[i][1];
+    var b=combos[i][0], count=combos[i][1], mode=combos[i][2], mn=combos[i][3];
     try{
-      attempt(g, 6, b, count, 'c'+i);
+      attempt(g, 8, b, count, 'c'+i, mode, mn);
     }catch(ex){
       say('c'+i+' threw '+ex.message,'err');
     }
     if(g.isContextLost && g.isContextLost()){
-      say('context lost at combo '+i,'ok');
+      say('*** context lost at combo '+i+' ('+mn+' b='+b+' count='+count+') ***','ok');
+      rep('T-HIT', mn+' b='+b+' count='+count);
       break;
     }
-    if(i%4===3) await sleep(60);
+    if(i%6===5) await sleep(50);
   }
 
   say('');
