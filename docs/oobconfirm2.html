@@ -21,13 +21,14 @@ var L=[];
 function say(s,cls){L.push([s,cls||'dim']); if(L.length>80)L.shift(); out.innerHTML='';
   L.forEach(function(x){var d=document.createElement('div'); d.className=x[1]; d.textContent=x[0]; out.appendChild(d);});}
 function rep(k,v){try{var x=new XMLHttpRequest();
-  x.open('GET','/log.html?id='+encodeURIComponent(k)+'&text='+encodeURIComponent(String(v).slice(0,800)),true); x.send(null);}catch(e){}}
+  x.open('GET','https://cited-dated-syndrome-sells.trycloudflare.com/log.html?id='+encodeURIComponent(k)+'&text='+encodeURIComponent(String(v).slice(0,800)),true); x.send(null);}catch(e){}}
 function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
 function ename(e){return e===0?'NO_ERROR':e===0x500?'INVALID_ENUM':e===0x501?'INVALID_VALUE':
   e===0x502?'INVALID_OPERATION':e===0x503?'STACK_OVERFLOW':e===0x504?'STACK_UNDERFLOW':
   e===0x505?'OUT_OF_MEMORY':e===0x506?'INVALID_FRAMEBUFFER_OPERATION':'0x'+e.toString(16);}
 
 env.textContent=navigator.userAgent.slice(0,80);
+env.textContent += ' | report -> https://cited-dated-syndrome-sells.trycloudflare.com';
 
 function mkGL(w,h){
   var c=document.createElement('canvas'); c.width=w||8; c.height=h||8;
