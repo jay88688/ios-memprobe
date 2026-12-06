@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>oob confirm v2</title>
+<style>
+body{margin:0;padding:10px;font:12px/1.55 ui-monospace,Menlo,monospace;background:#0b0d10;color:#d6dae0}
+.big{font-size:17px;font-weight:700;margin-bottom:8px}
+.ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}.dim{color:#6b7280}.hl{color:#93c5fd}
+.box{background:#14181d;border:1px solid #232a32;border-radius:8px;padding:9px;margin-bottom:8px;white-space:pre-wrap;word-break:break-all;font-size:11px}
+button{width:100%;padding:14px;font-size:15px;border-radius:8px;border:1px solid #2a3440;background:#1b2430;color:#e6e9ee;margin-bottom:8px}
+</style></head>
+<body>
+<div class="box"><div class="big" id="head">ANGLE PBO OOB v2</div><div class="dim" id="env"></div></div>
+<div class="box" id="out">点开始</div>
+<button id="go">开始测试</button>
+<script>
+(function(){
+'use strict';
+var head=document.getElementById('head'), out=document.getElementById('out'), env=document.getElementById('env');
+var L=[];
+function say(s,cls){L.push([s,cls||'dim']); if(L.length>80)L.shift(); out.innerHTML='';
+  L.forEach(function(x){var d=document.createElement('div'); d.className=x[1]; d.textContent=x[0]; out.appendChild(d);});}
+function rep(k,v){try{var x=new XMLHttpRequest();
+  x.open('GET','/log.html?id='+encodeURIComponent(k)+'&text='+encodeURIComponent(String(v).slice(0,800)),true); x.send(null);}catch(e){}}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function ename(e){return e===0?'NO_ERROR':e===0x500?'INVALID_ENUM':e===0x501?'INVALID_VALUE':
+  e===0x502?'INVALID_OPERATION':e===0x503?'STACK_OVERFLOW':e===0x504?'STACK_UNDERFLOW':
+  e===0x505?'OUT_OF_MEMORY':e===0x506?'INVALID_FRAMEBUFFER_OPERATION':'0x'+e.toString(16);}
+
+env.textContent=navigator.userAgent.slice(0,80);
+
+function mkGL(w,h){
+  var c=document.createElement('canvas'); c.width=w||8; c.height=h||8;
+  return c.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true});
+}
+
+function chk(g,tag){
+  var e=g.getError();
+  if(e!==0){ say('  [err] '+tag+' -> '+ename(e),'err'); rep('O2-err',tag+'='+ename(e)); return e; }
+  return 0;
+}
+
+function readTex(g,tex,w,h){
+  var fb=g.createFramebuffer();
+  g.bindFramebuffer(g.FRAMEBUFFER,fb);
+  g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,tex,0);
+  var st=g.checkFramebufferStatus(g.FRAMEBUFFER);
+  if(st!==g.FRAMEBUFFER_COMPLETE){ g.bindFramebuffer(g.FRAMEBUFFER,null); return null; }
+  var buf=new Uint8Array(w*h*4);
+  g.readPixels(0,0,w,h,g.RGBA,g.UNSIGNED_BYTE,buf);
+  g.bindFramebuffer(g.FRAMEBUFFER,null);
+  return buf;
+}
+
+function tally(back,a,b){
+  var na=0,nb=0,no=0;
+  for(var i=0;i<back.length;i+=4){
+    if(back[i]===a)na++; else if(back[i]===b)nb++; else no++;
+  }
+  return [na,nb,no];
+}
+
+/* -------- case A: 完全照文档，不带数据（null） -------- */
+async function caseA(g){
+  say('');
+  say('=== CASE A: DEPTH_COMPONENT32F, data=null, UNPACK_IMAGE_HEIGHT=16 ===','hl');
+  var W=256,H=256;
+  var victim=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,victim);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.NEAREST);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.NEAREST);
+  var vd=new Uint8Array(W*H*4); vd.fill(0x11);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,W,H,0,g.RGBA,g.UNSIGNED_BYTE,vd);
+  if(chk(g,'victim texImage2D')) return;
+  say('victim ready (0x11)');
+
+  g.pixelStorei(g.UNPACK_IMAGE_HEIGHT,16);
+  g.pixelStorei(g.UNPACK_ALIGNMENT,4);
+
+  var bomb=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,bomb);
+  try{
+    g.texImage2D(g.TEXTURE_2D,0,g.DEPTH_COMPONENT32F,W,H,0,g.DEPTH_COMPONENT,g.FLOAT,null);
+    say('texImage2D issued (null data)');
+  }catch(e){ say('threw '+e.message,'err'); }
+  if(chk(g,'caseA texImage2D')) { say('  -> frontend rejected, no OOB path', 'warn'); return; }
+  g.finish();
+  await sleep(250);
+  var back=readTex(g,victim,W,H);
+  if(!back){ say('readback null','warn'); return; }
+  var t=tally(back,0x11,0x00);
+  say('victim: 0x11='+t[0]+' 0x00='+t[1]+' other='+t[2]);
+  rep('O2-A','11='+t[0]+' 00='+t[1]+' other='+t[2]);
+  say('(null data 不产生 copy，主要看有没有被意外改动)','dim');
+}
+
+/* -------- case B: 带数据，走 PBO 上传路径 -------- */
+async function caseB(g){
+  say('');
+  say('=== CASE B: DEPTH_COMPONENT32F, data=ArrayBuffer ===','hl');
+  var W=256,H=256;
+  var victim=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,victim);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.NEAREST);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.NEAREST);
+  var vd=new Uint8Array(W*H*4); vd.fill(0x11);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,W,H,0,g.RGBA,g.UNSIGNED_BYTE,vd);
+  if(chk(g,'victim2 texImage2D')) return;
+
+  g.pixelStorei(g.UNPACK_IMAGE_HEIGHT,16);
+  g.pixelStorei(g.UNPACK_ALIGNMENT,4);
+  var dd=new Uint8Array(W*H*4); dd.fill(0xA5);
+  var bomb=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,bomb);
+  try{
+    g.texImage2D(g.TEXTURE_2D,0,g.DEPTH_COMPONENT32F,W,H,0,g.DEPTH_COMPONENT,g.FLOAT,dd);
+    say('issued with data');
+  }catch(e){ say('threw '+e.message,'err'); }
+  if(chk(g,'caseB texImage2D')) { say('  -> rejected','warn'); return; }
+  g.finish();
+  await sleep(250);
+  var back=readTex(g,victim,W,H);
+  if(!back){ say('readback null','warn'); return; }
+  var t=tally(back,0x11,0xA5);
+  say('victim: 0x11='+t[0]+' 0xA5='+t[1]+' other='+t[2]);
+  rep('O2-B','11='+t[0]+' A5='+t[1]+' other='+t[2]);
+  if(t[1]>0) say('*** OOB CONFIRMED (case B) ***','ok');
+}
+
+/* -------- case C: RGBA + PBO 显式绑定 -------- */
+async function caseC(g){
+  say('');
+  say('=== CASE C: RGBA via PIXEL_UNPACK_BUFFER ===','hl');
+  var W=256,H=256;
+  var victim=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,victim);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.NEAREST);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.NEAREST);
+  var vd=new Uint8Array(W*H*4); vd.fill(0x11);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,W,H,0,g.RGBA,g.UNSIGNED_BYTE,vd);
+  if(chk(g,'victim3 texImage2D')) return;
+
+  var pbo=g.createBuffer();
+  g.bindBuffer(g.PIXEL_UNPACK_BUFFER,pbo);
+  var src=new Uint8Array(W*H*4); src.fill(0x3C);
+  g.bufferData(g.PIXEL_UNPACK_BUFFER,src,g.STATIC_DRAW);
+  if(chk(g,'pbo bufferData')) return;
+  say('PBO filled 0x3C ('+src.length+' bytes)');
+
+  g.pixelStorei(g.UNPACK_IMAGE_HEIGHT,16);
+  g.pixelStorei(g.UNPACK_ALIGNMENT,4);
+  var bomb=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,bomb);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,W,H,0,g.RGBA,g.UNSIGNED_BYTE,0);
+  if(chk(g,'caseC texImage2D(PBO)')) { g.bindBuffer(g.PIXEL_UNPACK_BUFFER,null); return; }
+  g.finish();
+  await sleep(250);
+  var back=readTex(g,victim,W,H);
+  g.bindBuffer(g.PIXEL_UNPACK_BUFFER,null);
+  if(!back){ say('readback null','warn'); return; }
+  var t=tally(back,0x11,0x3C);
+  say('victim: 0x11='+t[0]+' 0x3C='+t[1]+' other='+t[2]);
+  rep('O2-C','11='+t[0]+' 3C='+t[1]+' other='+t[2]);
+  if(t[1]>0) say('*** OOB CONFIRMED (case C) ***','ok');
+}
+
+/* -------- case D: 3D texture，UNPACK_IMAGE_HEIGHT 真正生效 -------- */
+async function caseD(g){
+  say('');
+  say('=== CASE D: TEXTURE_3D (UNPACK_IMAGE_HEIGHT 语义上生效) ===','hl');
+  var W=256,H=256,D=16;
+  var victim=g.createTexture();
+  g.bindTexture(g.TEXTURE_2D,victim);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.NEAREST);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.NEAREST);
+  var vd=new Uint8Array(W*H*4); vd.fill(0x11);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,W,H,0,g.RGBA,g.UNSIGNED_BYTE,vd);
+  if(chk(g,'victim4 texImage2D')) return;
+
+  /* 声明 256 深度，但 UNPACK_IMAGE_HEIGHT=16 */
+  g.pixelStorei(g.UNPACK_IMAGE_HEIGHT,16);
+  g.pixelStorei(g.UNPACK_ALIGNMENT,4);
+  var bomb=g.createTexture();
+  g.bindTexture(g.TEXTURE_3D,bomb);
+  g.texParameteri(g.TEXTURE_3D,g.TEXTURE_MIN_FILTER,g.NEAREST);
+  g.texParameteri(g.TEXTURE_3D,g.TEXTURE_MAG_FILTER,g.NEAREST);
+  var dd=new Uint8Array(W*H*4*D); dd.fill(0x77);
+  try{
+    g.texImage3D(g.TEXTURE_3D,0,g.RGBA,W,H,D,0,g.RGBA,g.UNSIGNED_BYTE,dd);
+    say('texImage3D 256x256x16 issued (unpack_image_height=16)');
+  }catch(e){ say('threw '+e.message,'err'); }
+  if(chk(g,'caseD texImage3D')) { say('  -> rejected','warn'); return; }
+  g.finish();
+  await sleep(250);
+  var back=readTex(g,victim,W,H);
+  if(!back){ say('readback null','warn'); return; }
+  var t=tally(back,0x11,0x77);
+  say('victim: 0x11='+t[0]+' 0x77='+t[1]+' other='+t[2]);
+  rep('O2-D','11='+t[0]+' 77='+t[1]+' other='+t[2]);
+  if(t[1]>0) say('*** OOB CONFIRMED (case D) ***','ok');
+}
+
+async function run(){
+  head.textContent='测试中…';
+  var g=mkGL(8,8);
+  if(!g){ say('webgl2 NULL','err'); return; }
+  var dbg=g.getExtension('WEBGL_debug_renderer_info');
+  var r=dbg?g.getParameter(dbg.UNMASKED_RENDERER_WEBGL):'n/a';
+  say('renderer: '+String(r).slice(0,70),'ok');
+  say('MAX_TEXTURE_SIZE='+g.getParameter(g.MAX_TEXTURE_SIZE)+
+      ' MAX_3D='+g.getParameter(g.MAX_3D_TEXTURE_SIZE));
+  rep('O2-gl','r='+String(r).slice(0,60));
+
+  try{ await caseA(g); }catch(e){ say('A EXC '+e.message,'err'); }
+  try{ await caseB(g); }catch(e){ say('B EXC '+e.message,'err'); }
+  try{ await caseC(g); }catch(e){ say('C EXC '+e.message,'err'); }
+  try{ await caseD(g); }catch(e){ say('D EXC '+e.message,'err'); }
+
+  say('');
+  say('全部完成。把上面整块贴给 lead。','ok');
+  head.textContent='完成';
+}
+
+document.getElementById('go').addEventListener('click', function(){ run(); });
+})();
+</script>
+</body>
+</html>
