@@ -103,7 +103,25 @@ WTF::RunLoop::runLoopHolder   0x19e3fb304   JavaScriptCore
 kCFEmptyString                0x1efb0d278
 WebProcess::singleton()       0x19d42871c   WebKit
 WebProcess_singleton 全局     0x1e91467b0   （once flag 在 +0x7b8）
+JSC::ExecutableAllocator::singleton()  0x19f02e2ec
+ExecutableAllocator 实例      0x1e92241e8   = *(0x1e9224000 + 0x1e8)
+_jitCagePtr                   0x19f917388   __TEXT.__jsc_int（编码值，静态 0x25503237f）
+_jitCagePtrGateAfter          0x19f9173a0   __TEXT.__jsc_int
 ```
+
+**JIT 相关取证**：`ExecutableAllocator::singleton()` 反汇编
+
+```asm
+0x19f02e2ec  adrp  x8, #0x1e9224000
+0x19f02e2f0  add   x8, x8, #0
+0x19f02e2f4  ldr   x0, [x8, #0x1e8]   ; ★ 0x1e92241e8 = ExecutableAllocator 实例
+0x19f02e2f8  ret
+```
+
+注意 `0x1e9224000` 同时是 `JSC::Options` 单例基址，说明这一页是 JSC 的全局区（`__DATA_DIRTY`）。
+
+`_jitCagePtr` 静态值 `0x25503237f` **不是指针**——JSC 对它做了编码（`encodeJITCagePtr`），
+运行时由 `LLInt::jitCagePtrThunk()` 解码。所以 JIT 池的基址离线推不出来，必须真机读。
 
 **`WebProcess_singleton` 的取证**：`WebProcess::singleton()` 反汇编
 
@@ -204,6 +222,22 @@ const dyld_offset = offsets.dyld__RuntimeState_emptySlot - dyld_emptySlot - p.sl
 | `useSeparatedWXHeap` | iOS 上不存在（0 次命中） |
 | Wasm `call_indirect` | `jitr` 只允许 JIT 区 |
 | 劫持已签名函数指针 | PAC 绑定地址，改了就 `autia` 失败 |
+| 写 JIT 池 | `_jitCagePtr` 是编码值（`0x25503237f`），池基址运行时才定 |
+
+### 6.2.1 已知的 17.5.1 生态位
+
+| 工具链 | 覆盖面 | 17.5.1 |
+|---|---|---|
+| Coruna（23 exploits / 5 chains） | iOS 13.0 – 17.2.1 | ❌ 超出 |
+| Relaxin Lite（基于 Coruna） | 16.5.1 – 17.3.1，A12–A17 | ❌ 超出 |
+| DarkSword | iOS 17.x – 18.x | ✅ 但走 `gAPIs` |
+| lara（App 形态） | 17.0 – 18.7.1 | ✅ 不依赖 `gAPIs`（用 task port） |
+
+**17.5.1 落在 Coruna/Relaxin 之后、DarkSword 之内——而 DarkSword 的 PAC 入口在这个版本上失效。**
+
+lara 的 `kexploit/offsets.m`（1450 行 / 53 KB）全部是内核结构偏移
+（`off_thread_*`、`off_inpcb_*`、`off_proc_*`），**没有任何 dyld 侧偏移**——
+因为它用 `task_for_pid` 直接拿 task port，绕过了整个 PAC bypass 问题。
 
 **闭合死循环**：
 
