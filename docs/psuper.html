@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>supervisor</title>
+<style>
+body{margin:0;padding:10px;font:12px/1.5 ui-monospace,Menlo,monospace;background:#0b0d10;color:#d6dae0}
+.big{font-size:17px;font-weight:700;margin-bottom:6px}
+.ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}.dim{color:#6b7280}
+.box{background:#14181d;border:1px solid #232a32;border-radius:8px;padding:8px;margin-bottom:8px;white-space:pre-wrap;word-break:break-all}
+#log{font-size:11px;max-height:62vh;overflow-y:auto}
+iframe{width:1px;height:1px;opacity:0.01;position:absolute;left:-10px;top:-10px;border:0}
+</style></head>
+<body>
+<div class="box"><div class="big" id="head">启动…</div><div class="dim" id="env"></div></div>
+<div class="box" id="log"></div>
+<script>
+(function(){
+'use strict';
+var head=document.getElementById('head'), env=document.getElementById('env'), logEl=document.getElementById('log');
+var lines=[];
+function say(s){lines.push(s); if(lines.length>70) lines.shift(); logEl.innerHTML='';
+  lines.forEach(function(x){var d=document.createElement('div');
+    d.className=/OK|WIN|ok|done/.test(x)?'ok':/ERR|FAIL|fail|timeout/.test(x)?'err':'dim';
+    d.textContent=x; logEl.appendChild(d);});}
+function rep(k,v){try{var x=new XMLHttpRequest();
+  x.open('GET','/log.html?id='+encodeURIComponent(k)+'&text='+encodeURIComponent(String(v).slice(0,900)),true);
+  x.send(null);}catch(e){}}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+
+var UA=navigator.userAgent;
+env.textContent='supervisor · '+UA.slice(0,80);
+rep('L-env','SUPERVISOR | '+UA.slice(0,80));
+
+var LASTKEY='p43529_lasttask';
+var lastId=parseInt(localStorage.getItem(LASTKEY)||'0',10);
+var iframe=null, ready=false, gotResult=false, workerGen=0;
+
+function newWorker(){
+  if(iframe){ try{ iframe.parentNode.removeChild(iframe); }catch(e){} }
+  iframe=null; ready=false; gotResult=false;
+  workerGen++;
+  var f=document.createElement('iframe');
+  f.src='/worker.html?t='+Date.now()+'&g='+workerGen;
+  document.body.appendChild(f);
+  iframe=f;
+  say('worker #'+workerGen+' spawned');
+  rep('L-w-spawn','gen='+workerGen);
+}
+
+window.addEventListener('message', function(ev){
+  var d=ev.data||{};
+  if(d.kind==='loaded'){ ready=true; say('worker loaded'); rep('L-w-loaded','gen='+workerGen); }
+  else if(d.kind==='log'){ say('[w] '+d.text); }
+  else if(d.kind==='ready'){ rep('L-w-ready','slide='+d.slide); }
+  else if(d.kind==='fail'){ gotResult=true; say('worker fail: '+d.reason); rep('L-w-fail',d.reason); }
+  else if(d.kind==='done'){ gotResult=true; say('worker done'); rep('L-w-done','ok'); }
+});
+
+async function main(){
+  head.textContent='已连接，轮询任务…';
+  rep('L-boot','supervisor start lastId='+lastId);
+  newWorker();
+  var idle=0;
+  for(;;){
+    await sleep(2500);
+    idle++;
+    if(!ready){
+      head.textContent='等 worker 就绪 ('+idle+')';
+      /* worker 30 秒没就绪就重建 */
+      if(idle % 12 === 0){ say('worker not ready, respawn'); newWorker(); }
+      continue;
+    }
+    var task=null;
+    try{
+      var r=await fetch('/task.json?t='+Date.now(),{cache:'no-store'});
+      if(r.ok) task=await r.json();
+    }catch(e){}
+    if(!task || typeof task.id!=='number' || task.id<=lastId){ head.textContent='等待新任务'; continue; }
+    lastId=task.id;
+    try{ localStorage.setItem(LASTKEY,String(lastId)); }catch(e){}
+    head.textContent='任务 '+task.id+' ('+task.type+')';
+    say('task '+task.id+' '+task.type);
+    rep('L-task','got id='+task.id+' type='+task.type);
+    gotResult=false;
+    try{ iframe.contentWindow.postMessage({kind:'task', task:task}, '*'); }
+    catch(e){ rep('L-post','fail '+e.message); newWorker(); continue; }
+
+    var waited=0;
+    while(!gotResult && waited<70000){ await sleep(500); waited+=500; }
+    if(!gotResult){
+      rep('L-timeout','task '+task.id+' no result in 70s -> respawn worker');
+      say('timeout, respawn');
+      newWorker();
+      await sleep(2500);
+    } else {
+      await sleep(900);
+    }
+  }
+}
+main();
+})();
+</script>
+</body>
+</html>
