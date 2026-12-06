@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import Darwin
 import MachO
 
@@ -115,6 +115,9 @@ enum Probe {
 
     // MARK: - Main entry
 
+    /// 由 ContentView 注入的进度回调（默认空实现）
+    nonisolated(unsafe) static var progress: (UInt64, Int) -> Void = { _, _ in }
+
     static func run() -> String {
         var out: [String] = []
         func line(_ s: String) { out.append(s) }
@@ -191,6 +194,9 @@ enum Probe {
                 let span = min(chunk, end - cursor)
                 if let bytes = readBytes(UInt64(cursor), Int(span)) {
                     scanned &+= UInt64(span)
+                    if scanned % (16 * 1024 * 1024) < UInt64(span) {
+                        Probe.progress(scanned, found.count)
+                    }
                     var i = 0
                     let n = bytes.count - 8
                     while i <= n {
