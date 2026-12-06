@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ios-memprobe</title>
+<style>
+body{margin:0;padding:14px;font:13px/1.65 ui-monospace,Menlo,monospace;background:#0b0d10;color:#d6dae0}
+h1{font-size:18px;margin:0 0 4px}
+.sub{color:#6b7280;font-size:11px;margin-bottom:14px}
+a.card{display:block;background:#14181d;border:1px solid #232a32;border-radius:10px;padding:12px 14px;margin-bottom:10px;text-decoration:none;color:#e6e9ee}
+a.card:hover{border-color:#3b82f6;background:#171d26}
+.t{font-size:14px;font-weight:700;margin-bottom:3px}
+.d{font-size:11px;color:#9aa4af;line-height:1.5}
+.badge{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;margin-left:6px;vertical-align:middle}
+.b1{background:#14321f;color:#4ade80;border:1px solid #1d4d2e}
+.b2{background:#33280d;color:#fbbf24;border:1px solid #5c4a15}
+.b3{background:#3a1a1a;color:#f87171;border:1px solid #5c2525}
+.note{background:#14181d;border:1px solid #232a32;border-radius:8px;padding:10px;font-size:11px;color:#9aa4af;margin-top:14px;line-height:1.6}
+</style></head>
+<body>
+<h1>ios-memprobe</h1>
+<div class="sub">iOS 17.5.1 方案一落地工程 · 纯网页链条记录与工具</div>
+
+<a class="card" href="oobconfirm.html">
+  <div class="t">oobconfirm.html <span class="badge b2">先测这个</span></div>
+  <div class="d">ANGLE PBO OOB（CVE-2025-14174）确认页。纯 WebGL，不碰 UAF、不碰 PAC、不会崩。点按钮后统计相邻 texture 是否被溢出数据覆盖。</div>
+</a>
+
+<a class="card" href="PLAN-17.5.1.md">
+  <div class="t">PLAN-17.5.1.md <span class="badge b1">工程记录</span></div>
+  <div class="d">整条链现状：真机验证通过的能力、离线算出的 30+ 个符号地址、对象布局反汇编、101 个 offsets 分类、以及 PAC 死循环的完整分析。</div>
+</a>
+
+<a class="card" href="psuper.html">
+  <div class="t">psuper.html <span class="badge b2">需本地服务</span></div>
+  <div class="d">supervisor 页面。只轮询任务，不碰内存所以不会崩；真正的执行体在 iframe（worker.html）里，崩了自动重建。需要配合本地 `/task.json` 与 `/log.html` 端点。</div>
+</a>
+
+<a class="card" href="https://github.com/jay88688/ios-memprobe/releases/tag/v1.0">
+  <div class="t">MemProbe.ipa <span class="badge b3">需要安装</span></div>
+  <div class="d">最小自测内存探测 App（27 KB，无签名）。在自己进程里用 mach_task_self 全内存扫描，反查 `dyld4::APIs` 对象地址 —— 这是网页侧永远看不到的东西。装一次即可解锁 PAC bypass。</div>
+</a>
+
+<div class="note">
+<b>当前卡点</b><br>
+WebContent 侧的任意读写已经有了（JSC RCE + addrof/fakeobj），但 `dyld4::gAPIs` 位于 `__AUTH` 段，该段是 copy-on-write：dyld 把真值填进私有副本，从共享缓存映射读到的是重定位占位符（实测指向零页）。<br><br>
+因此「执行任意代码 → 需要 PAC → 需要调用签名 gadget → 需要执行代码」形成闭环死循环。<br><br>
+<b>两条还在推进的路</b>：① ANGLE OOB（纯数据写，唯一不经过 PAC 的一环）；② 装 MemProbe.ipa 直接读出 APIs 实例地址。
+</div>
+</body>
+</html>
