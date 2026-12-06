@@ -1,4 +1,4 @@
-name: ios-memprobe
+﻿name: MemProbe
 options:
   bundleIdPrefix: com.jay88688
   deploymentTarget:
