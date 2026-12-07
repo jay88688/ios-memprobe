@@ -21,6 +21,42 @@
 
 ## 二、卡在哪
 
+### 2.0 重大修正（2026-12-07）
+
+之前「`__AUTH` 是 COW、网页读到占位符」的结论**建立在一个未经证实的假设上**。
+2026-12-07 用 MemProbe 拿到真机 `APIs` 对象后，重新核对：
+
+**`gAPIs` 的真实位置**：`libdyld.dylib` 的 `__DATA_DIRTY.__dyld4` 第一项，静态 `0x1e8f69f08`。
+该段在缓存里是 `rw-`，大小 `0x70`。
+
+**`_dyld_program_sdk_at_least` 的反汇编**（真机读回，与缓存一致）：
+
+```asm
+mov   x1, x0
+adrp  x8, #0x1e8f69000        ; 链接期地址，指向 __DATA_DIRTY 页
+ldr   x0, [x8, #0xf08]        ; x0 = gAPIs (0x1e8f69f08)
+ldr   x16, [x0]               ; x16 = *gAPIs = vptr
+mov   x17, x0
+movk  x17, #0x63fa, lsl #48   ; 修饰符 = gAPIs | 0x63fa<<48
+autda x16, x17                ; ← vptr 是 PAC 认证的！
+mov   x17, #0x258
+add   x16, x16, x17
+ldr   x2, [x16]
+braa  x2, x16
+```
+
+**两个结论：**
+1. `adrp` 用链接期地址且 `__TEXT` 只读不改 ⇒ `__DATA_DIRTY` 与 `__TEXT` **必须同 slide**。
+   所以「split data slide」这个猜想基本被排除，网页读 `__DATA` 崩溃的原因要另找。
+2. **vptr 走 `autda` 认证**（修饰符含对象地址 + 常量 `0x63fa`）
+   ⇒ **伪造 vtable 条目这条路不成立**，写裸指针调用时会认证失败。
+
+**遗留矛盾**：MemProbe 读出 `*(APIs+0x00) = 0x1f4c50210`，高 16 位为 **0（无签名）**，
+与 `autda` 的预期不符。要么存储值确实带签名而读取有偏差，要么该 `autda` 用的不是这个字段。
+**这个矛盾必须解开**——它决定 vtable 路线是否可行。
+
+### 2.1 原始卡点
+
 `dyld4::gAPIs`（静态 `0x1e8f69f08`）位于 `__AUTH` 段，**copy-on-write**。
 dyld 把真值填进私有副本，从共享缓存映射读到的是重定位占位符：
 
