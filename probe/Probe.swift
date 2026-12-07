@@ -279,6 +279,70 @@ enum Probe {
             line("  vtable read failed")
         }
 
+        // ---------- 可写性探针：决定 interpose 路线是否可行 ----------
+        line("")
+        line("== writability probe ==")
+        if let s2 = readBytes(rtGapisSlot, 8) {
+            let apis2 = s2.withUnsafeBytes { $0.load(as: UInt64.self) }
+            line(String(format: "APIs = 0x%llx", apis2))
+
+            func regionOf(_ addr: UInt64) -> (UInt64, UInt64, UInt32)? {
+                var a = vm_address_t(addr)
+                var rs: vm_size_t = 0
+                var inf = vm_region_basic_info_64()
+                var cnt = mach_msg_type_number_t(MemoryLayout<vm_region_basic_info_64>.size / MemoryLayout<integer_t>.size)
+                var on: mach_port_t = 0
+                let kr = withUnsafeMutablePointer(to: &inf) { p -> kern_return_t in
+                    p.withMemoryRebound(to: integer_t.self, capacity: Int(cnt)) { ip in
+                        vm_region_64(mach_task_self_, &a, &rs, VM_REGION_BASIC_INFO_64, ip, &cnt, &on)
+                    }
+                }
+                if kr != KERN_SUCCESS { return nil }
+                return (UInt64(a), UInt64(rs), inf.protection)
+            }
+
+            if let (rb, rs, rp) = regionOf(apis2) {
+                line(String(format: "region base=0x%llx size=0x%llx prot=%u", rb, rs, rp))
+            }
+
+            // 对对象所在页尝试提权
+            let page16: UInt64 = 0x4000
+            let objPage = apis2 & ~(page16 - 1)
+            line(String(format: "object page = 0x%llx", objPage))
+
+            for (lbl, prot) in [("RW", Int32(VM_PROT_READ | VM_PROT_WRITE)),
+                                ("R", Int32(VM_PROT_READ))] {
+                let kr = mach_vm_protect(mach_task_self_, objPage, page16, boolean_t(0), prot)
+                line("  mach_vm_protect(\(lbl)) -> kr=\(kr)")
+            }
+
+            if let (_, _, rp2) = regionOf(objPage) {
+                line("  prot after = \(rp2)")
+                if (rp2 & UInt32(VM_PROT_WRITE)) != 0 {
+                    line("  ==> page is WRITABLE, testing vm_write")
+                    var val: UInt64 = 0x4141414142424242
+                    let krw = withUnsafeBytes(of: &val) { b -> kern_return_t in
+                        vm_write(mach_task_self_,
+                                 vm_address_t(apis2 &+ 0xf8),
+                                 vm_address_t(bitPattern: b.baseAddress!), 8)
+                    }
+                    line("  vm_write(+0xf8) kr=\(krw)")
+                    if let back = readBytes(apis2 &+ 0xf8, 8) {
+                        let got = back.withUnsafeBytes { $0.load(as: UInt64.self) }
+                        line(String(format: "  readback = 0x%llx", got))
+                    }
+                    var zero: UInt64 = 0
+                    _ = withUnsafeBytes(of: &zero) { b -> kern_return_t in
+                        vm_write(mach_task_self_,
+                                 vm_address_t(apis2 &+ 0xf8),
+                                 vm_address_t(bitPattern: b.baseAddress!), 8)
+                    }
+                } else {
+                    line("  ==> page is NOT writable (write path blocked)")
+                }
+            }
+        }
+
         line("")
         line("done")
         return out.joined(separator: "\n")
