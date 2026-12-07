@@ -449,3 +449,94 @@ D:\Sandbox\research\anjian\
   coruna-implant-loader.md
   DSC_split_slide_报告_iOS17.5.1_21F90.md
 ```
+
+---
+
+## 12. 【2026-12-07 18:50 更新】关键突破：worker 真的跑起来了
+
+### 12.1 HackTricks 官方确认：DarkSword 的入口就是 CVE-2025-43529
+
+来源：https://hacktricks.wiki/en/binary-exploitation/ios-exploiting/webkit-dfg-store-barrier-uaf-angle-oob.html
+
+完整链（DarkSword 复用序列）：
+
+```
+landing page -> hidden iframe -> rce_loader.js
+  -> JSC DFG confusion/UAF -> addrof + fakeobj -> WebContent arbitrary R/W
+  -> dyld PAC bypass -> authenticated native calls
+  -> ANGLE/WebGL OOB -> code execution in the GPU process
+  -> XNU copy-on-write bug -> native calls in mediaplaybackd
+  -> XNU VFS race -> physical and virtual kernel R/W
+```
+
+关键原文：
+
+> the 18.6/18.7 implementation placed the exploit in the worker and used a
+> placeholder main module
+
+即 **18.6/18.7 版本把 exploit 放在 worker 里，主页模块只是占位符**。
+
+⇒ iOS 17.x 走 `rce_worker_18.7.js`，它内部就是 DFG store-barrier UAF = CVE-2025-43529
+= 本设备已经反复验证可用的那个 bug。
+
+参考仓库：
+- https://github.com/zeroxjf/WebKit-UAF-ANGLE-OOB-Analysis  （DFG UAF + ANGLE PBO 完整分析）
+- https://github.com/jir4vv1t/CVE-2025-43529                 （DFG StoreBarrierInsertionPhase UAF PoC）
+- https://cloud.google.com/blog/topics/threat-intelligence/darksword-ios-exploit-chain
+- https://8ksec.io/how-browser-exploits-work-darksword-ios-cve-2025-43529
+
+### 12.2 真机确认：stage1 送达，worker 执行后崩溃
+
+```
+[18:49:23] MOD cve43529: handoff direct, slide=0x3028000 offsets=52
+[18:49:32] detected WebContent crash mid rce_worker_18.6.js x1 - retry same worker
+```
+
+时间差 9 秒。说明：
+1. `validateStage1Handoff()` 通过（device_model / offsets 52 项 / slide 非零）
+2. `postStage1ToWorker()` 成功
+3. worker 收到 stage1 并开始执行自己的 RCE
+4. 约 9 秒后 WebContent 进程崩溃（SIGSEGV / SIGBUS）
+
+**整条链的骨架是通的，现在卡在 worker 内部的崩溃点。**
+
+### 12.3 index.html 已改：去掉 120 秒自动 reload
+
+`index.html` 不在 `launch.py` 的 `.enc` 名单里，可直接改磁盘生效。
+已移除 `setInterval(window.location.reload, 120000)`，worker 现在有无限时间跑完
+interpose 全流程（之前每 120 秒被打断）。
+
+### 12.4 下一步：拿到崩溃日志
+
+崩溃点在 worker 内部，必须看崩溃日志才能定位。
+
+路径一（手机端）：
+设置 -> 隐私与安全性 -> 分析与改进 -> 分析数据 -> 找 `WebContent-2026-12-07-*.ips`
+
+路径二（PC 端）：
+iOS 崩溃日志根目录 `%APPDATA%\Apple Computer\Logs\CrashReporter\MobileDevice\<设备名>\`
+（注意：本机当前该目录不存在，说明 Windows 侧尚未同步，需要手机端取）
+
+崩溃日志判读要点：
+- `Exception Type` / `Exception Codes`，以及 `Faulting address`（FAR）
+- FAR 高位是 `0xFFFF...` -> PAC 认证失败（poisoned pointer）
+- `Thread 0` 的 backtrace，看崩在哪个模块：
+  - JSC 内部（operationXXX / DFG / FTL）-> worker 的 UAF 参数需要调
+  - `libdyld` / `dyld4::` -> interpose 阶段 Loader 元数据改错
+  - `ANGLE` / `Metal` -> 进 GPU 进程那一步
+- `EXC_ARM_PAC` -> 用了未签名指针
+
+### 12.5 服务器改文件的可/不可改清单（实测）
+
+可改（立即生效）：
+```
+index.html  config.js  routers.js
+rce_module_18.6.js  rce_module_cve43529.js  rce_worker.js
+ploop.html  probe44308.html  task.json
+```
+
+不可改（被 `.enc` 覆盖供给，改磁盘无效）：
+```
+rce_loader.js  rce_module.js  rce_worker_18.7.js
+rce_module_18.5.js  rce_module_18.7.js  sbx1_main.js
+```
