@@ -1,171 +1,221 @@
-# 17.5.1 方案一 · 当前状态（2026-12-06 20:05）
+# 17.5.1 方案一 · 当前状态（2026-12-07 21:40 全面重写）
 
-## 一句话
-
-**网页侧已经拿到 WebContent 的任意读写，卡在「PAC 签名能力」这一关。**
-拿它的办法已经收窄到两条，都需要真机上的一次配合。
+> 本文取代 2026-12-06 20:05 版。旧版的「gAPIs 在 __AUTH 且 COW 读不到」「只剩 MemProbe 和盲扫两条路」等结论**已被推翻**，不要再参考。
 
 ---
 
-## 一、已经跑通的（全部真机验证）
+## 一句话
+
+**网页侧已经稳定拿到 WebContent 的任意读写，并且自建的 worker 能把整条 stage1 骨架跑起来；卡在「遍历 WebKit 执行环境上下文」这一步，因为 17.5.1 的上下文表不登记 DedicatedWorker。**
+
+---
+
+## 一、已经跑通的（全部真机验证，2026-12-07）
 
 | 能力 | 证据 |
 |---|---|
-| **JSC RCE**（CVE-2025-43529 DFG store-barrier UAF） | `L-uaf \| task 51`，原版 `ploop.html` 一次就过 |
-| **任意读写** | `L-RW \| slide=0x10e2c000 jsc=0x1af1cc000` |
-| **实际读出了代码** | `L-readv \| vaddr=0x1aeb48540 rt=0x1bf974540 :: b01d2108aa0003e1 f9400010f9478500`（`adrp`+`ldr`，正确） |
-| **堆扫描** | `L-scanw \| win#0 0x104424000 pages=32 hits=0`，128KB/轮稳定不崩 |
-| **精确符号表** | 67 条 offsets，含 `signPointer 0x1ab8ef810`、`emptySlot 0x1ab906270`、`dlopen_from_lambda_ret 0x1bc70da04` |
+| **JSC RCE**（CVE-2025-43529 DFG store-barrier UAF） | worker 内 `MODW uaf: won at attempt 0`，多次复现 |
+| **任意读写 + 关 GC** | `MODW prims ready, slide=3028000`、`gc disabled @ 0x…` |
+| **自检通过** | `chk e0=0x3ff199999999999a`（精确等于 1.1 的位模式） |
+| **地址表** | 78 项，三方独立验证，零错误 |
+| **读地址保护** | `read-guard installed (0x100000000..0x300000000)`，越界返回 0 不崩 |
+| **日志可见性** | `print` 接管 + `fetch(no-cors)` 直连，页面死了也能拿到日志 |
+| **每轮时间** | 59 秒可用（原来只有 5 秒） |
+
+### 1.1 地址表：78 项，零错误
+
+三份独立来源交叉验证：
+
+```
+52 项表（来历不明）  +  offsets_1751.js（kit 自带，68 项，文件头写明 17.5.1/21F90）
+                    +  我方从 IPSW 提取的 4 GB dyld 缓存独立推导
+```
+
+**修正的 4 个错值**：
+
+| 项 | 错值 | 正确值 | 错值实际指向 |
+|---|---|---|---|
+| `libdyld__gAPIs` | `0x18eb09e08` | **`0x1e8f69f08`** | GeoServices `_GEOTransitServiceGapIsValid` |
+| `dyld__RuntimeState_emptySlot` | `0x1aa398ebc` | **`0x1ab906270`** | SpringBoardUI 的 block |
+| `dyld__dlopen_from_lambda_ret` | `0x1aa357318` | **`0x1ab8e1a04`** | ReminderKitInternal `__eh_frame` |
+| `AVFAudio__cfstr_SystemLibraryTextToSpeech` | `0x1ad4906c8` | **`0x1f10f3218`** | `"ngCardViewController"` |
+
+**`signPointer` 有两个，不要混**：
+
+```
+0x1ab8cf344  mach_o::ChainedFixupPointerOnDisk::Arm64e::signPointer   ← 成员函数，x0=this，本条路径要这个
+0x1ab8ef810  dyld::signPointer                                        ← 自由函数，不是
+```
+
+### 1.2 gAPIs 的真相（推翻旧结论）
+
+```
+静态地址 0x1e8f69f08 —— libdyld.dylib 的 __DATA_DIRTY.__dyld4 第一项
+静态值 = 0（bind fixup），运行期才被 dyld 填入 RuntimeState 指针
+设备实测：运行时槽 0x1ebf91f08，读出的值 = 0x1009bdbc0（APIs 对象堆地址）
+```
+
+**不是 COW，读得到。** 旧版说「读到占位符/零页」是因为地址本身就是错的，
+`0x18eb09e08` 是 GeoServices 的代码，当然读不出东西。
 
 ---
 
 ## 二、卡在哪
 
-### 2.0 重大修正（2026-12-07）
-
-之前「`__AUTH` 是 COW、网页读到占位符」的结论**建立在一个未经证实的假设上**。
-2026-12-07 用 MemProbe 拿到真机 `APIs` 对象后，重新核对：
-
-**`gAPIs` 的真实位置**：`libdyld.dylib` 的 `__DATA_DIRTY.__dyld4` 第一项，静态 `0x1e8f69f08`。
-该段在缓存里是 `rw-`，大小 `0x70`。
-
-**`_dyld_program_sdk_at_least` 的反汇编**（真机读回，与缓存一致）：
-
-```asm
-mov   x1, x0
-adrp  x8, #0x1e8f69000        ; 链接期地址，指向 __DATA_DIRTY 页
-ldr   x0, [x8, #0xf08]        ; x0 = gAPIs (0x1e8f69f08)
-ldr   x16, [x0]               ; x16 = *gAPIs = vptr
-mov   x17, x0
-movk  x17, #0x63fa, lsl #48   ; 修饰符 = gAPIs | 0x63fa<<48
-autda x16, x17                ; ← vptr 是 PAC 认证的！
-mov   x17, #0x258
-add   x16, x16, x17
-ldr   x2, [x16]
-braa  x2, x16
-```
-
-**两个结论：**
-1. `adrp` 用链接期地址且 `__TEXT` 只读不改 ⇒ `__DATA_DIRTY` 与 `__TEXT` **必须同 slide**。
-   所以「split data slide」这个猜想基本被排除，网页读 `__DATA` 崩溃的原因要另找。
-2. **vptr 走 `autda` 认证**（修饰符含对象地址 + 常量 `0x63fa`）
-   ⇒ **伪造 vtable 条目这条路不成立**，写裸指针调用时会认证失败。
-
-**遗留矛盾**：MemProbe 读出 `*(APIs+0x00) = 0x1f4c50210`，高 16 位为 **0（无签名）**，
-与 `autda` 的预期不符。要么存储值确实带签名而读取有偏差，要么该 `autda` 用的不是这个字段。
-**这个矛盾必须解开**——它决定 vtable 路线是否可行。
-
-### 2.1 原始卡点
-
-`dyld4::gAPIs`（静态 `0x1e8f69f08`）位于 `__AUTH` 段，**copy-on-write**。
-dyld 把真值填进私有副本，从共享缓存映射读到的是重定位占位符：
+### 2.1 卡点一（已修）——未 noPAC 导致的写 0x20
 
 ```
-0x1f9d95f08 (gAPIs 槽)  →  0x104439bc0
-0x104439000 (该值页首)  →  0     ← 零页
-0x202a54200 (vtable)    →  PAC 签名指针   ← 同一 read64 正常
+defaultLoader: 0xae2b0001ffad50b0     ← PAC 签名指针，高位 0xae2b
+dispatchSource: 0x0                   ← 裸 +0x18 读出后越界，被 read-guard 归零
+（随后 p.write64(0x20, ...) → 进程死）
 ```
 
-读原语没问题，是那个位置读不到真值。
+修法：凡是「读出来当指针继续用」的地方都必须 `.noPAC()`；
+写之前先验证整条链每环都非 0。
 
-**由此的闭环**：执行代码 → 需要 PAC → 需要调签名 gadget → 需要执行代码。
+### 2.2 卡点二（硬）——17.5.1 不登记 DedicatedWorker
+
+只读探针 dump 的表头：
+
+```
+ctx-0x10 = 0x900000001  → u32 {1, 9}
+ctx-0x8  = 0x100000000f → u32 {0xf, 0x10}
+```
+
+按 WTF HashTableImpl 解：`{keyCount=1, deletedCount=9, tableSizeMask=0xf, tableSize=0x10}`。
+
+stride 0x30、值指针在 +0x20 —— **18.x 的布局假设成立**。
+但 **keyCount=1**：表里只有 Document，没有 Worker。
+
+而 `rce_loader.js:1004` 的 `prepare_dlopen_workers()` 确实创建了 2 个 Worker
+（`new Worker(dlopen_worker_url)`，await 每个的第一条回信，`init` 带 `0x11111111*i` 标记），
+且 `dlopen_workers_prepared` 确实送达 —— 两个 Worker 对象是健在的。
+
+⇒ **17.5.1 只给带 identifier 的 context 登记，DedicatedWorker 不进表。**
+
+**18.x 那条「遍历 context 表 → 找 worker 线程 → 劫持线程栈上的 Loader」的路线在本版无解。**
+
+### 2.3 替代路线（已铺好，未验证）
+
+不走 context 表，改成自己造 `ImageBuffer` 实例去实例化需要的两个类
+（`TTSMagicFirstPartyAudioUnit` / `AVSpeechSynthesisMarker`）。
+代码已部署（R5），等页面恢复后验证。
 
 ---
 
-## 三、试过并排除的
+## 三、试过并已排除的（更新版）
 
-| 出路 | 阻断原因 |
-|---|---|
-| 复用 WebGL 连接发 IPC | `processOutOfStreamMessage` 末尾 `fcall(semaphore_signal)` 需函数调用 |
-| 写 JIT 代码页 | 需先调 `pthread_jit_write_protect_np` |
-| 关 JITCage | `canUseJITCage()` 读内核 `0xfffffc10d` |
-| `jitAllowList` 补丁 | `+8` 在只读 `__TEXT` |
-| `_jitCagePtr` | 在 `__TEXT.__jsc_int`（r-x），且静态值是编码的 `0x25503237f` |
-| `useSeparatedWXHeap` | iOS 上不存在（0 次命中） |
-| Wasm `call_indirect` | `jitr` 只允许 JIT 区 |
-| 劫持已签名指针 | PAC 绑定地址，改了就 `autia` 失败 |
-| **ANGLE OOB**（CVE-2025-14174） | 真机实测 `OOB RESULT: hits=0 changed=0 / 24`，**17.5.1 无此 bug** |
-| 盲扫堆找 `APIs` | 扫 768KB 全 `hits=0`，相邻区大量空洞，密度太低 |
-
----
-
-## 四、剩下两条路
-
-### 路 A：装 MemProbe（确定性）
-
-```
-https://github.com/jay88688/ios-memprobe/releases/download/v1.0/MemProbe.ipa
-```
-
-它在自己进程里读 `__AUTH` 私有副本，`gAPIs` 的真实值直接就在那儿。
-跑出来会打印 `vptr @ 0x...`，那就是 `APIs` 对象地址。
-
-拿到后立刻能读：
-```js
-const apis = <vptr>;
-const lock = read64(apis + 0x70);   // runtimeStateLock
-const buf  = apis + 0xb8;           // InterposeTupleAll._buffer
-const size = apis + 0xc0;           // InterposeTupleAll._size
-```
-
-### 路 B：继续盲扫（概率）
-
-已扫 768KB 全空。堆是「可读块 + 大量空洞」交替，每崩一次要等页面重载。
-可以继续，但**不保证能找到**。
+| 出路 | 阻断原因 | 是否已定论 |
+|---|---|---|
+| 伪造/覆写 vtable 条目 | 124/124 槽都是 auth-rebase 链式指针，带地址绑定 | **定论**：不可行 |
+| 复用 WebGL 连接发 IPC | `processOutOfStreamMessage` 末尾 `fcall(semaphore_signal)` 需函数调用 | 定论 |
+| 写 JIT 代码页 | 需先调 `pthread_jit_write_protect_np` | 定论 |
+| 关 JITCage | `canUseJITCage()` 读内核地址 | 定论 |
+| `jitAllowList` 补丁 | `+8` 落在只读 `__TEXT`；且 `jitAllowList_once` 地址无法证实，盲写会杀进程 | **已跳过** |
+| `_jitCagePtr` | 在 `__TEXT.__jsc_int`（r-x） | 定论 |
+| `useSeparatedWXHeap` | iOS 上不存在 | 定论 |
+| Wasm `call_indirect` | `jitr` 只允许 JIT 区 | 定论 |
+| 劫持已签名指针 | PAC 绑定地址 | 定论 |
+| **ANGLE OOB**（CVE-2025-14174） | 真机 `hits=0 changed=0 / 24` | **定论：17.5.1 无此 bug** |
+| 盲扫堆找 `APIs` | 已不需要——固件包里查到了 | 废弃 |
+| 遍历 context 表找 worker | 17.5.1 不登记 worker | **定论：本版无解** |
 
 ---
 
-## 五、拿到地址之后还有一个未知
+## 四、剩下要做的
 
-interpose 需要在一个**正在 `dlopen` 的线程**上改 `dlopen_from` 的栈帧。
-sbx0 跑在 GPU 进程，它自己调 `dlopen`；**WebContent 里没有现成的调用点**。
-
-静态分析已确认 WebKit 确实导入并调用 `dlopen`：
+### 路 A：替代路线（当前正在做）
 
 ```
-(undefined) external  _dlopen           (from libSystem.B.dylib)
-(undefined) external  _dlsym            (from libSystem.B.dylib)
+自造 ImageBuffer 实例化类  →  NSBundle 表找 TextToSpeech.framework
+  →  损坏 CFBundle  →  ImageBitmap.close() 触发 dlopen（已知可行）
+  →  搜 dlopen 线程栈找 Loader(+0x78)  →  改 interpose 元数据
+  →  第二次 dlopen  →  dyld 签名替换函数  →  读回签名好的 signPointer
+  →  slow_pacia / slow_pacib  →  slow_fcall
 ```
 
-软链接库候选（路径串都在 `__cstring` 里）：
-`CoreSVG` / `PDFKit` / `ARKit` / `PhotosUI` / `NearField` /
-`AuthenticationServices` / `AppleMediaServices` / `libWebKitSwift.dylib`
+**关键前提**：`ImageBitmap.close()` 触发 dlopen 这条路是 `rce_loader.js` 里现成的，
+不依赖 context 遍历。但「改哪个 Loader 的元数据」需要能定位到正在 dlopen 的线程栈——
+而原来靠 context 表找线程，现在没了。**这是路 A 尚未解决的核心问题。**
 
-**最具体的**:`PAL::softLinkOTSVGOTSVGTableCreateFromData`（`0x1ea4d73a0`）
-—— OT-SVG 字体（OpenType 的 `SVG ` 表）首次渲染时会 dlopen CoreSVG。
-**注意 `<svg>` 标签不触发**，那走 WebCore 自己的渲染器。
+### 路 B：gadget 偏移
 
-**这个未知在拿到 `APIs` 地址后还需要真机验证。**
+JOC 线程要的 7 个 gadget，在 21F90 上无法静态唯一定位（形状有 29,117 个候选中）。
+**收尾办法**：拿任一份 18.4–18.7 缓存，对 18.x 的 7 个地址反汇编 ±0x40 抄模式串，
+再用 `dsc_offsets.py find <hex>` 在 21F90 上搜。
+
+**但注意**：`slow_fcall_1`（3 参数任意调用）**不需要 gadget**，
+它靠 `gSecurityd` 重定向 + `invoker_arg`/`invoker_x0` + 页面 `iframe.contentDocument.write('1')` 触发。
+所以 gadget 只是稳定性优化，不是必需。
 
 ---
 
-## 六、交付物清单
+## 五、公开资料的天花板（必须记住）
+
+| 工具链 | 覆盖 | 对本机 |
+|---|---|---|
+| Coruna | 13.0 – 17.2.1 | 入口和 PAC bypass 都在 17.5 之前修掉 |
+| DarkSword | 声称 17.x–18.x | **`sbx0_main.js` 的 162 个机型+版本 key 全是 iOS 18.x，无 21F90**；内核段同理 |
+| CVE-2025-43529 | ≤26.1 | ✅ 可用（已用） |
+| CVE-2025-14174 (ANGLE) | — | ❌ 本机无此 bug |
+
+⇒ **跳沙盒和内核这两段，公开工具链都没有 17.5.1 的偏移**，要自己啃。
+
+---
+
+## 六、方案一在 17.5.1 的现实天花板
 
 ```
-docs/index.html        导航
-docs/PLAN-17.5.1.md    工程记录（10 KB）
-docs/HANDOFF.md        交接
-docs/NEXT-STEPS.md     拿到地址后的执行步骤
-docs/STATUS.md         本文
-docs/offsets_1751.js   偏移表 67 条
-docs/autoflat.html     一键自动流程（UAF + 扫堆）
-docs/worker.html       执行体
-docs/oobconfirm2.html  ANGLE OOB 确认（已测，负结果）
-releases/tag/v1.0      MemProbe.ipa 27 KB
+✅ 点链接 → 网页打开
+✅ 网页拿到 WebContent 内存读写
+✅ 网页在 WebContent 进程里执行任意代码（若路 A 通）
+⚠️ 跳出 Safari 沙盒（读照片/通讯录/其他 App）—— 无现成偏移，需自研
+❌ 内核权限（完整控制）—— 同上
+```
+
+**前三项如果打通，已经是纯网页能做到的极限。**
+
+---
+
+## 七、文件位置
+
+```
+D:\DarkSword-Kit\framework\payloads\
+  rce_worker_p.js              自建 worker（UAF + DarkSword 骨架）
+  rce_worker_18.6.js           部署副本（服务器只认这个名）
+  rce_module_cve43529.js       页面模块（check_attempt 替换实现）
+  rce_module_18.6.js           部署副本
+  offsets_merged_21F90.js      78 项零错误地址表
+  offsets_1751.js              kit 自带的 17.5.1 表（68 项）
+  rce_worker.js                43 KB 未混淆参考源码
+  index.html                   已去掉重放、保留 100s 循环
+
+D:\Sandbox\ipsw-extract\21F90__iPhone16,1\   4 GB dyld 共享缓存
+D:\Sandbox\ipsw-tool\dsc_offsets.py          缓存解析工具（可复现全部推导）
+D:\Sandbox\ipsw\iPhone16,1_17.5.1_21F90_Restore.ipsw   7.71 GB 固件包
+
+D:\AI-Workspace\ios-memprobe\docs\
+  KNOWLEDGE-17.5.1.md          15 章完整知识库
+  今日结果-20261207.md          人话版日报
+  STATUS.md                    本文
+  dsc-report.md                地址推导报告（31 KB）
 ```
 
 ---
 
-## 七、时间估计（从拿到地址算起）
+## 八、当前阻塞
 
-| 步骤 | 估计 |
-|---|---|
-| 读三个字段 + 验证布局 | 1–2 天 |
-| 找 `dlopen` 触发器（OT-SVG / PDFKit 试一遍） | 2–5 天 |
-| 实现 allocator 劫持（阶段 1–3） | 3–7 天 |
-| 换出 `signPointer` + 签名 `pacia` gadget | 2–4 天 |
-| 建立 `slow_fcall` | 1–2 天 |
-| 回到沙盒逃逸（sbx1 + pe） | 2–3 周 |
+手机页面 2026-12-07 21:02 崩后 Safari 未自愈，需人工重开：
 
-**合计 4–6 周专职逆向。** 前提是 `dlopen` 触发器能在 WebContent 里找到；
-如果找不到，interpose 这条路在 WebContent 里就不通，得另想。
+```
+https://cited-dated-syndrome-sells.trycloudflare.com/
+```
+
+恢复后第一轮应看到：
+
+```
+merged offsets: 78 entries
+prims ready, slide=3028000
+read-guard installed
+PR0 …
+```
